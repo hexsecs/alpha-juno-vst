@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import shutil
 import sys
+from web_audio import configure_audio
 
 sdk, app, site = map(Path, sys.argv[1:])
 config = json.loads(Path("RemoteFM1Metadata.json").read_text())
@@ -35,7 +36,7 @@ html = html.replace("</h1>", """</h1>
 <a href="https://github.com/hexsecs/alpha-dco/blob/fm1-v0.1.5/fm1/README.md">Controls</a>
 <a href="https://github.com/hexsecs/alpha-dco/releases/tag/fm1-v0.1.5">RemoteFM1 download</a>
 <a href="../presets/">Preset manager</a>""", 1)
-page.write_text(html)
+page.write_text(configure_audio(html))
 (site / ".nojekyll").touch()
 shutil.copyfile("fm1/home.html", site / "index.html")
 shutil.copyfile("fm1/player-preview.png", site / "player-preview.png")
