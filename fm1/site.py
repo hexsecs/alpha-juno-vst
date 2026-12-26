@@ -37,7 +37,7 @@ html = html.replace("</h1>", """</h1>
 <a href="../presets/">Preset manager</a>""", 1)
 page.write_text(html)
 (site / ".nojekyll").touch()
-(site / "index.html").write_text('<!doctype html><meta charset="utf-8"><title>Alpha DCO</title>'
-                                '<meta http-equiv="refresh" content="0;url=emu/"><a href="emu/">Play Alpha DCO</a>')
+shutil.copyfile("fm1/home.html", site / "index.html")
+shutil.copyfile("docs/design/alpha-dco-landscape.png", site / "iphone-editor.png")
 for src in (Path("LICENSE"), sdk / "LICENSE", sdk / "NOTICE", sdk / "CREDITS.md"):
     shutil.copyfile(src, site / (("fm1-base-" if src.parent == sdk else "") + src.name))
