@@ -38,6 +38,7 @@ html = html.replace("</h1>", """</h1>
 page.write_text(html)
 (site / ".nojekyll").touch()
 shutil.copyfile("fm1/home.html", site / "index.html")
+shutil.copyfile("fm1/player-preview.png", site / "player-preview.png")
 shutil.copyfile("docs/design/alpha-dco-landscape.png", site / "iphone-editor.png")
 for src in (Path("LICENSE"), sdk / "LICENSE", sdk / "NOTICE", sdk / "CREDITS.md"):
     shutil.copyfile(src, site / (("fm1-base-" if src.parent == sdk else "") + src.name))
