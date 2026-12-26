@@ -89,7 +89,7 @@ header a { font-size: 1rem; color: var(--ink); }
 <a href="https://github.com/hexsecs/alpha-dco/blob/fm1-v0.1.5/fm1/README.md">Controls</a>
 <a href="https://github.com/hexsecs/alpha-dco/releases/tag/fm1-v0.1.5">RemoteFM1 download</a>
 <a href="../presets/">Preset manager</a>
-<a href="../install/">Install on FM-1</a></header>
+</header>
 <main>
 <h2 class="sr">The FM-1</h2>
 <p class="turn">Turn your phone sideways for bigger controls.</p>
@@ -732,23 +732,57 @@ function saveStore(store) {
 // ---------------------------------------------------------------- switching on
 const status = $("status"), cpu = $("cpu");
 let appPart = null;
+let audioContext = null;
+let audioReady = false;
+
+function indicateAudioState() {
+  if (!audioReady) return;
+  const playing = audioContext.state === "running";
+  $("start").hidden = playing;
+  $("go").textContent = playing ? "Switch on" : "Resume audio";
+  status.textContent = playing ? "On." : "Audio paused. Tap Resume audio to continue.";
+}
+
+function audioDeadline(promise) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error("Audio did not start. Tap Switch on to retry")), 10000);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
 function showAlert(t) { $("alert").textContent = t; }
 async function switchOn() {
   const go = $("go");
   go.disabled = true;
   go.textContent = "Starting…";
   status.textContent = "Starting…";
+  showAlert("");
   try {
-    const ac = new AudioContext({ sampleRate: 44100, latencyHint: "interactive" });
+    if (audioReady) {
+      await audioDeadline(audioContext.resume());
+      indicateAudioState();
+      return;
+    }
+    // The user explicitly started an instrument. Request media output on iOS
+    // and keep the device's native sample rate. The FM-1 worklet resamples.
+    if (navigator.audioSession) {
+      try { navigator.audioSession.type = "playback"; } catch {}
+    }
+    const ac = new AudioContext({ latencyHint: "interactive" });
+    audioContext = ac;
+    // Resume before fetching anything, while the tap still activates audio.
+    const running = ac.resume();
+    running.catch(() => {});
     if (speakMode() === "voice") voiceOn();
-    const [wasm] = await Promise.all([fetch("app.wasm").then((r) => { if (!r.ok) throw new Error(`app.wasm: ${r.status}`); return r.arrayBuffer(); }),
+    const [wasm] = await audioDeadline(Promise.all([fetch("app.wasm").then((r) => { if (!r.ok) throw new Error(`app.wasm: ${r.status}`); return r.arrayBuffer(); }),
                                       ac.audioWorklet.addModule("app_worklet.js").catch(() => {})
-                                        .then(() => ac.audioWorklet.addModule("worklet.js"))]);
+                                        .then(() => ac.audioWorklet.addModule("worklet.js")), running]));
     node = new AudioWorkletNode(ac, "fm1", { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] });
     gain = ac.createGain();
     gain.gain.value = $("mute").getAttribute("aria-pressed") === "true" ? 0 : 1;
     node.connect(gain).connect(ac.destination);
-    const ready = new Promise((res) => {
+    const ready = new Promise((res, reject) => {
+      node.addEventListener("processorerror", () => reject(new Error("The audio processor stopped")), { once: true });
       node.port.onmessage = (e) => {
         const m = e.data;
         if (m.type === "ready") res();
@@ -774,20 +808,27 @@ async function switchOn() {
     appPart = await import("./app.js").catch(() => null);
     if (appPart && appPart.attach) appPart.attach({ node, ac, status: (t) => showAlert(t) });
     node.port.postMessage({ type: "load", wasm, store: loadStore(), master }, [wasm]);
-    await ready;
-    await ac.resume();
-    $("start").hidden = true;
+    await audioDeadline(ready);
+    audioReady = true;
+    ac.addEventListener("statechange", indicateAudioState);
+    indicateAudioState();
     controls.inert = false;
-    status.textContent = ac.sampleRate === 44100 ? "On." : `On (the browser runs audio at ${ac.sampleRate} Hz).`;
     syncButtons(); syncKeys();
     readerOn();
     knobs.MASTER.hit.focus();                  // the switch is gone: on to the panel
   } catch (err) {
+    audioReady = false;
+    if (audioContext && audioContext.state !== "closed") audioContext.close().catch(() => {});
+    audioContext = null;
     node = null;
-    go.disabled = false;
+    gain = null;
+    $("start").hidden = false;
+    controls.inert = true;
     go.textContent = "Switch on";
     status.textContent = "Off.";
-    showAlert("Could not start: " + (err && err.message || err) + ". Chrome, Edge, Firefox and Safari should all work.");
+    showAlert("Could not start audio: " + (err && err.message || err));
+  } finally {
+    go.disabled = false;
   }
 }
 $("go").addEventListener("click", switchOn);
