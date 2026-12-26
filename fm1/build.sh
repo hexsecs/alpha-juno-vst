@@ -28,9 +28,18 @@ case "$target" in
   --host)
     "$app/build/host/alpha-dco_host" fm1/test.txt "$PWD/build-fm1"
     "$app/build/host/alpha-dco_host" fm1/release-test.txt "$PWD/build-fm1"
-    "$sdk/.venv/bin/python" fm1/check-release.py ;;
+    "$sdk/.venv/bin/python" fm1/check-release.py
+    "$sdk/.venv/bin/python" fm1/check-import.py "$sdk" "$app/build/host/alpha-dco_host" ;;
   --web)
     python3 fm1/site.py "$sdk" "$app" build-fm1/site
+    manager=build-fm1/site/presets
+    mkdir -p "$manager" build-fm1/site/companion
+    cp fm1/companion/index.html fm1/companion/import.js "$manager/"
+    cp "$sdk/web/fm1ports.js" build-fm1/site/
+    cp "$sdk/web/companion/companion.js" build-fm1/site/companion/
+    em++ -std=c++17 -O2 -Icore -Ifm1 fm1/companion/decode.cpp --no-entry \
+      -sMODULARIZE -sEXPORT_ES6 -sALLOW_MEMORY_GROWTH -sEXPORTED_RUNTIME_METHODS=HEAPU8 \
+      -sEXPORTED_FUNCTIONS=_bank_input,_bank_output,_decode_bank -o "$manager/decode.mjs"
     ;;
   --rfm1)
     if [ -n "$version" ]; then cp "$app/build/alpha-dco-$version.rfm1" build-fm1/

@@ -15,3 +15,4 @@ ir_pass = "stack_ir.py"
 site = "https://hexsecs.github.io/alpha-dco/emu/"
 install = "https://hexsecs.github.io/alpha-dco/install/"
 screenshot = "fm1/card.png"
+companion = true

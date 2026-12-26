@@ -3,6 +3,7 @@
 #include "fastmath.h"
 #include "tables.h"
 #include "readout.h"
+#include "import-bank.h"
 
 enum {
     HOME,
@@ -67,6 +68,9 @@ static struct {
     uint8_t current;
 } bank;
 static Program edit;
+static ImportedBank imports[IMPORT_BANKS];
+static char importedName[11];
+static int browsing, browseBank, browseTone, discardPrompt, loadedBank = -1, loadedTone;
 static Controls controlsUI;
 static int page, slot, routeIndex, saveSlot, savedPos, dirty, recording, graph, recordIndex;
 static uint32_t buttons, downAt[NB], consumed, blocked, lastHome, until, keysDown;
@@ -99,6 +103,7 @@ static void publish(void) {
 }
 static void selectProgram(int index) {
     slot = index;
+    loadedBank = -1;
     if (index >= 16)
         edit = bank.slot[index - 16];
     else {
@@ -127,7 +132,7 @@ static void selectProgram(int index) {
 }
 static int validProgram(const Program *program) {
     const Sound *s = &program->sound;
-    if (program->source >= 16 || program->pos > 127 || s->count > 6)
+    if (program->source > 16 || program->pos > 127 || s->count > 6)
         return 0;
     for (int i = 0; i < NP; i++)
         if (s->p[i] < minimum(i) || s->p[i] > maximum(i))
@@ -149,6 +154,78 @@ static int validProgram(const Program *program) {
     }
     return 1;
 }
+static int printableName(const char *name, unsigned size) {
+    if (!name[0])
+        return 0;
+    for (unsigned i = 0; i < size; i++) {
+        unsigned c = (uint8_t)name[i];
+        if (!c)
+            return 1;
+        if (c < 32 || c > 126)
+            return 0;
+    }
+    return 0;
+}
+
+void app_file_changed(uint32_t obj) {
+    if (obj < OBJ_IMPORT1 || obj >= OBJ_IMPORT1 + IMPORT_BANKS)
+        return;
+    ImportedBank *b = &imports[obj - OBJ_IMPORT1];
+    int size = plat_store_load(obj, b, sizeof *b);
+    int valid = size == sizeof *b && !memcmp(b->magic, "ADB1", 4) &&
+                printableName(b->name, sizeof b->name) && b->count && b->count <= IMPORT_TONES;
+    for (int i = 0; valid && i < b->count; i++) {
+        valid = printableName(b->tones[i].name, sizeof b->tones[i].name);
+        for (int j = 0; valid && j < IMPORT_PARAMS; j++)
+            valid = b->tones[i].params[j] <= limits[j];
+    }
+    if (!valid)
+        b->count = 0;
+    if (browseBank == 3 + (int)(obj - OBJ_IMPORT1)) {
+        browseTone = 0;
+        discardPrompt = 0;
+        if (!b->count)
+            browseBank = 0;
+    }
+}
+int app_file_busy(void) { return monitor.active || controlsUI.play || recording; }
+
+static int browseCount(int index) {
+    return index < 2 ? 8 : index == 2 ? 16 : imports[index - 3].count;
+}
+static void browseStep(int *index, int amount, int count) {
+    *index = ((*index + amount) % count + count) % count;
+}
+static void browseMove(int role, int delta) {
+    if (discardPrompt)
+        return;
+    if (role == EN_SELECT) {
+        int step = delta < 0 ? -1 : 1;
+        for (; delta; delta -= step) {
+            do { browseStep(&browseBank, step, 3 + IMPORT_BANKS); } while (!browseCount(browseBank));
+        }
+        browseTone = 0;
+    } else if (role == EN_PRESET)
+        browseStep(&browseTone, delta, browseCount(browseBank));
+}
+static void browseLoad(void) {
+    if (browseBank < 3)
+        selectProgram(8 * browseBank + browseTone);
+    else {
+        const ImportedTone *tone = &imports[browseBank - 3].tones[browseTone];
+        selectProgram(0);
+        for (int i = 0; i < IMPORT_PARAMS; i++)
+            edit.sound.p[i] = tone->params[i];
+        for (int i = IMPORT_PARAMS; i < 40; i++)
+            edit.sound.p[i] = 0;
+        edit.pos = savedPos = edit.sound.p[16];
+        memcpy(importedName, tone->name, sizeof importedName);
+        loadedBank = browseBank;
+        loadedTone = browseTone;
+        edit.source = 16;
+    }
+    browsing = discardPrompt = 0;
+}
 void app_init(void) {
     if (plat_store_load(OBJ_SETTINGS, &bank, sizeof bank) != sizeof bank || bank.magic != 0x41444331 ||
         bank.current >= 32) {
@@ -164,6 +241,8 @@ void app_init(void) {
             selectProgram(i);
             bank.slot[i] = edit;
         }
+    for (int i = 0; i < IMPORT_BANKS; i++)
+        app_file_changed(OBJ_IMPORT1 + i);
     selectProgram(bank.current);
     publish();
 }
@@ -185,6 +264,7 @@ static void saveProgram(int dest) {
         return;
     }
     slot = bank.current;
+    loadedBank = -1;
     dirty = 0;
     savedPos = edit.pos;
     page = HOME;
@@ -254,6 +334,19 @@ static void adjust(int id, int delta) {
 }
 #define DOWN(b) (1u << (b))
 static void encoder(int role, int delta, uint32_t btn) {
+    if (!browsing && role == EN_PRESET && (btn & DOWN(B_HOME))) {
+        consumed |= DOWN(B_HOME);
+        browsing = 1;
+        discardPrompt = 0;
+        browseBank = loadedBank >= 0 && browseCount(loadedBank) > loadedTone ? loadedBank :
+                     slot < 16 ? slot / 8 : 2;
+        browseTone = browseBank >= 3 ? loadedTone : slot < 16 ? slot % 8 : slot - 16;
+        return;
+    }
+    if (browsing) {
+        browseMove(role, delta);
+        return;
+    }
     int sel = btn & DOWN(B_SEL);
     // A slow shortcut still targets the page visible when SEL was pressed.
     if (sel && !(consumed & DOWN(B_SEL)) && (role == EN_ALGO || role >= EN_K1))
@@ -338,6 +431,20 @@ static void capture(uint32_t keys) {
 }
 static void handleButton(int b, int held, uint32_t keys) {
     uint32_t now = plat_ms();
+    if (browsing) {
+        if (b == B_HOME) {
+            if (discardPrompt)
+                discardPrompt = 0;
+            else
+                browsing = 0;
+        } else if (b == B_PLAY && !held) {
+            if (dirty && !discardPrompt)
+                discardPrompt = 1;
+            else
+                browseLoad();
+        }
+        return;
+    }
     if (b <= B_GLO) {
         if (held)
             page = previous[b];
@@ -356,7 +463,7 @@ static void handleButton(int b, int held, uint32_t keys) {
             lastHome = now;
         break;
     case B_SAVE:
-        if (held) {
+        if (held || (loadedBank >= 0 && page != SAVE_AS)) {
             page = SAVE_AS;
             saveSlot = slot % 16;
         } else
@@ -430,7 +537,7 @@ static void panelInput(void) {
             consumed &= ~DOWN(b);
             notice = 0;
             focus = -1;
-            if (b <= B_GLO && b != B_SEL) {
+            if (!browsing && b <= B_GLO && b != B_SEL) {
                 int first = sections[b].first;
                 page = page >= first && page < sections[b].last ? page + 1 : first;
             }
@@ -441,7 +548,7 @@ static void panelInput(void) {
             encoder(i, delta, btn);
     }
     blocked &= keys;
-    if (btn & DOWN(B_SEL)) {
+    if (!browsing && (btn & DOWN(B_SEL))) {
         static const int black[] = PLAT_BLACK_KEYS;
         static const int shortcut[] = {OSC, MIX, FILTER, AMP, ENV1, CHORUS, PITCH, VOICE, -1, -2, -3};
         for (int i = 0; i < 11; i++)
@@ -463,7 +570,7 @@ static void panelInput(void) {
     for (int b = 0; b < NB; b++)
         if ((buttons & ~btn & ~consumed) & DOWN(b)) {
             int held = now - downAt[b] >= 450;
-            if (b == B_SEL && !held)
+            if (!browsing && b == B_SEL && !held)
                 page = page == FILTER ? MOD : FILTER;
             else
                 handleButton(b, held, keys);
@@ -487,7 +594,7 @@ static void panelInput(void) {
     keysDown = keys;
     publish();
     plat_glow(1);
-    plat_leds(btn | sectionLight() | (dirty ? DOWN(B_SAVE) : 0) | (controlsUI.arp ? DOWN(B_ARP) : 0) |
+    plat_leds(btn | (browsing ? DOWN(B_PLAY) : sectionLight()) | (dirty ? DOWN(B_SAVE) : 0) | (controlsUI.arp ? DOWN(B_ARP) : 0) |
                   (recording ? DOWN(B_REC) : 0) | (controlsUI.play ? DOWN(B_PLAY) : 0),
               keys);
 }
@@ -760,7 +867,50 @@ static void drawMiddle(void) {
         drawQuickValue();
     cv_blit(0, 32);
 }
+static void drawBrowser(void) {
+    const char *name = browseBank == 0 ? "Factory A" : browseBank == 1 ? "Factory B" :
+                       browseBank == 2 ? "User" : imports[browseBank - 3].name;
+    cv_begin(240, 32, PAPER);
+    cv_text(8, 6, &FONT_M, "PRESETS", INK);
+    cv_rect(8, 28, 224, 2, ORANGE);
+    cv_blit(0, 0);
+    cv_begin(240, 120, PAPER);
+    if (discardPrompt) {
+        centered(120, 30, &FONT_M, "Discard edits?", INK);
+        centered(120, 65, &FONT_B, "Current patch has unsaved changes", INK);
+    } else {
+        cv_text(8, 2, &FONT_B, name, INK);
+        int count = browseCount(browseBank);
+        int start = bound(browseTone - 2, 0, count > 5 ? count - 5 : 0);
+        for (int i = start; i < count && i < start + 5; i++) {
+            int y = 22 + 19 * (i - start);
+            const char *tone = browseBank < 2 ? names[browseBank * 8 + i] :
+                               browseBank == 2 ? (bank.slot[i].source < 16 ? names[bank.slot[i].source] : "Imported tone") :
+                               imports[browseBank - 3].tones[i].name;
+            cv_rect(8, y, 224, 1, RULE);
+            if (browseTone == i) {
+                cv_rect(8, y + 1, 224, 18, RGB(236, 224, 211));
+                cv_rect(8, y + 1, 3, 18, ORANGE);
+            }
+            cv_text(17, y + 1, &FONT_B, number(i + 1), INK);
+            cv_text(45, y + 1, &FONT_B, tone, INK);
+        }
+    }
+    cv_blit(0, 32);
+    cv_begin(240, 88, PAPER);
+    cv_rect(8, 2, 224, 1, RULE);
+    centered(120, 12, &FONT_B, discardPrompt ? "PLAY  Discard & load" : "PLAY  Load patch", INK);
+    centered(120, 34, &FONT_B, discardPrompt ? "HOME  Keep editing" : "SELECT  Bank    PRESETS  Browse", INK);
+    if (!discardPrompt)
+        centered(120, 58, &FONT_B, "HOME  Close", INK);
+    cv_blit(0, 152);
+}
 static void drawPanel(void) {
+    if (browsing) {
+        drawBrowser();
+        return;
+    }
+    const char *patchName = loadedBank >= 0 ? importedName : edit.source < 16 ? names[edit.source] : "Imported tone";
     char code[] = {slot >= 16  ? 'U'
                    : slot >= 8 ? 'B'
                                : 'A',
@@ -769,8 +919,8 @@ static void drawPanel(void) {
     cv_begin(240, 32, PAPER);
     cv_text(7, 9, &FONT_XS, code, INK);
     int w = text_w(&FONT_B, title[page]);
-    int compact = text_w(&FONT_M, names[edit.source]) + w > 182;
-    int end = cv_text(35, compact ? 8 : 6, compact ? &FONT_B : &FONT_M, names[edit.source], INK);
+    int compact = text_w(&FONT_M, patchName) + w > 182;
+    int end = cv_text(35, compact ? 8 : 6, compact ? &FONT_B : &FONT_M, patchName, INK);
     if (dirty)
         disc(end + 4, 11, 2, ORANGE);
     cv_text(232 - w, 8, &FONT_B, title[page], INK);
@@ -848,6 +998,12 @@ void app_frame(void) {
 int app_expect(const char *what, int *got) {
     if (!strcmp(what, "page"))
         *got = page;
+    else if (!strcmp(what, "browse"))
+        *got = browsing;
+    else if (!strcmp(what, "prompt"))
+        *got = discardPrompt;
+    else if (!strcmp(what, "imported"))
+        *got = loadedBank;
     else if (!strcmp(what, "lights"))
         *got = (int)lit_btn;
     else if (!strcmp(what, "macro"))

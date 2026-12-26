@@ -269,3 +269,25 @@ tap EDIT
 spin K1 1
 wait 80
 expect lights 3472
+# Open the browser without moving the loaded sound. Cancel the dirty prompt.
+expect browse 0
+press HOME
+spin PRESET 1
+release HOME
+wait 80
+expect browse 1
+spin SELECT 1
+spin PRESET 1
+tap PLAY
+wait 80
+expect prompt 1
+tap HOME
+wait 80
+expect prompt 0
+expect dirty 1
+tap PLAY
+tap PLAY
+wait 80
+expect browse 0
+expect dirty 0
+shot browser-loaded.png

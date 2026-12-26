@@ -33,7 +33,8 @@ header a { font-size: 1rem; color: var(--ink); }
 </style>""", 1)
 html = html.replace("</h1>", """</h1>
 <a href="https://github.com/hexsecs/alpha-dco/blob/fm1-v0.1.4/fm1/README.md">Controls</a>
-<a href="https://github.com/hexsecs/alpha-dco/releases/tag/fm1-v0.1.4">RemoteFM1 download</a>""", 1)
+<a href="https://github.com/hexsecs/alpha-dco/releases/tag/fm1-v0.1.4">RemoteFM1 download</a>
+<a href="../presets/">Preset manager</a>""", 1)
 page.write_text(html)
 (site / ".nojekyll").touch()
 (site / "index.html").write_text('<!doctype html><meta charset="utf-8"><title>Alpha DCO</title>'
